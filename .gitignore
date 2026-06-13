@@ -1,0 +1,14 @@
+# Swift build artifacts
+.build/
+.build-*/
+dist/
+*.xcodeproj/xcuserdata/
+
+# Autonomous loop state (logs/scratch, regenerated)
+ralph/state/*.log
+ralph/state/STOP
+build_loop/state/*.log
+build_loop/state/STOP
+
+# macOS
+.DS_Store

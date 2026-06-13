@@ -1,0 +1,4 @@
+module CLua [system] {
+    header "shim.h"
+    export *
+}
