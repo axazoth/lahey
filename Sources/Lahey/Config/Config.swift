@@ -125,11 +125,14 @@ extension Config {
         var config = Config()
         config.updateInterval = 1.0
         config.placement = .fixed(alignment: .topRight, gap: .init(x: 20, y: 20))
+        config.spaces = .pinned   // stay on the launch desktop; don't overlay full-screen apps
         config.text = """
         ${color #88ccff}Lahey${color}${alignr}${color #667788}macOS native${color}
         CPU ${color orange}${cpu}%${color} ${cpubar} ${cpugraph} ${cpugauge}
         MEM ${color #44ddaa}${memperc}%${color} ${membar} ${memgraph} ${memgauge}
-        ${mem} / ${memmax}
+           ${color #8899aa}TOTAL${color}  ${memusedcached} / ${memtotal}
+           ${color #8899aa}USED${color}   ${memused}
+           ${color #8899aa}CACHE${color}  ${memcached}
         up ${uptime_short}   load ${loadavg}
         ${color #99aabb}${time %a %b %e  %H:%M:%S}${color}
         """

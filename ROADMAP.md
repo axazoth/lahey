@@ -47,6 +47,9 @@ file is the high-level arc. Treat phase boundaries as gates, not deadlines.
 - [x] Public-release hygiene pass (no personal/machine identifiers in source).
 - [ ] Resolve the 15 remaining deferrals; per-core `${cpu cpuN}`; broaden the
       real-`.conkyrc` fixture corpus; GUI fidelity passes; rename the repo dir.
+- [ ] Window/Spaces layering of the default `.fixed`+`.all` widget — see
+      `BACKLOG.md` (B1: appears over full-screen apps; B2: re-asserts above other
+      windows after a Space round-trip). Both are GUI-fidelity (on-screen) fixes.
 - [ ] Refined app icon via macOS icon infrastructure. Today the icon is a single
       flat raster — the Ghibli Lahey head lifted off its background with Vision
       (`make-icon.swift` → `icon-1024.png` → `.icns` via `sips`/`iconutil`).
@@ -69,6 +72,7 @@ file is the high-level arc. Treat phase boundaries as gates, not deadlines.
 ## Tracking
 
 - Strategic decisions: `docs/decisions/`.
+- Deferred behavior issues / unscheduled enhancements: `BACKLOG.md`.
 - **Detailed plan: `docs/PLAN.md`** (consolidated implementation plan, promoted
   from the loop). **Full parity matrix: `docs/parity-matrix.md`.**
 - Parity progress: `docs/port-map.md` (grouped overview; detail in `docs/parity-matrix.md`).

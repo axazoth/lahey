@@ -98,6 +98,36 @@ final class Engine {
         // memwithbuffers/memmax == mem/memmax (common.cc:588), so bar/graph match membar/memgraph.
         registry.register(MemoryBarObject(source: memory), as: "memwithbuffersbar")
         registry.register(GraphObject { memory.percent / 100 }, as: "memwithbuffersgraph")
+        // ── macOS-native memory breakdown (Lahey extensions; NOT Conky object names) ──
+        // Conky's darwin.mm never sets cached/memavail, so the Conky-named ${cached}/
+        // ${memavail} stay faithful 0B stubs below. These expose the REAL macOS figures
+        // (host_statistics64) for native configs. Byte values render spaced ("66.2 GiB")
+        // — these are presentation-oriented extensions, not Conky-fidelity objects.
+        // Identities: memused + memcached == memusedcached;  memtotal == memmax.
+        // (memusedcached is Activity Monitor's used-incl-cache; it differs from Conky's
+        // ${mem}, which counts the speculative read-ahead cache as free.)
+        registry.register(MemoryObject(source: memory, field: .appUsed, spaced: true),   as: "memused")
+        registry.register(MemoryObject(source: memory, field: .appUsedPercent),   as: "memusedperc")
+        registry.register(MemoryBarObject(source: memory) { $0.appUsedPercent / 100 }, as: "memusedbar")
+        registry.register(GraphObject { memory.appUsedPercent / 100 },            as: "memusedgraph")
+        registry.register(MemoryGaugeObject(source: memory) { $0.appUsedPercent / 100 }, as: "memusedgauge")
+        registry.register(MemoryObject(source: memory, field: .cached, spaced: true),    as: "memcached")
+        registry.register(MemoryObject(source: memory, field: .cachedPercent),    as: "memcachedperc")
+        registry.register(MemoryBarObject(source: memory) { $0.cachedPercent / 100 }, as: "memcachedbar")
+        registry.register(GraphObject { memory.cachedPercent / 100 },             as: "memcachedgraph")
+        registry.register(MemoryGaugeObject(source: memory) { $0.cachedPercent / 100 }, as: "memcachedgauge")
+        registry.register(MemoryObject(source: memory, field: .available, spaced: true), as: "memavailable")
+        registry.register(MemoryObject(source: memory, field: .availablePercent), as: "memavailableperc")
+        registry.register(MemoryObject(source: memory, field: .compressed, spaced: true), as: "memcompressed")
+        // Spaced totals for a labelled summary row: used-incl-cache (Activity Monitor)
+        // and physical RAM (== memmax). memusedcached == memused + memcached.
+        registry.register(MemoryObject(source: memory, field: .usedCached, spaced: true),  as: "memusedcached")
+        registry.register(MemoryObject(source: memory, field: .total, spaced: true), as: "memtotal")
+        // macOS-native system signals (Lahey extensions; no Conky names).
+        registry.register(MemPressureObject(source: memory),            as: "mem_pressure")
+        registry.register(ThermalPressureObject(),                      as: "thermal_pressure")
+        registry.register(CoreCountObject(field: .performance),         as: "cpu_perf_cores")
+        registry.register(CoreCountObject(field: .efficiency),          as: "cpu_efficiency_cores")
         // Fields update_meminfo never sets on Darwin → faithfully 0B (see MemUnsetObject).
         registry.register(MemUnsetObject(), as: "memavail")
         registry.register(MemUnsetObject(), as: "buffers")
@@ -205,6 +235,10 @@ final class Engine {
         registry.register(BatteryTimeObject(source: battery),    as: "battery_time")
         registry.register(BatteryBarObject(source: battery),     as: "battery_bar")
         registry.register(BatteryPowerDrawObject(source: battery), as: "battery_power_draw")
+        // macOS-native power/condition (Lahey extensions; no Conky names).
+        registry.register(PowerSourceObject(source: battery),               as: "power_source")
+        registry.register(BatteryConditionObject(source: battery, field: .health), as: "battery_health")
+        registry.register(BatteryConditionObject(source: battery, field: .cycles), as: "battery_cycles")
 
         registry.register(ProcessesObject(source: process),        as: "processes")
         registry.register(RunningProcessesObject(source: process), as: "running_processes")
@@ -263,6 +297,11 @@ final class Engine {
         registry.register(PidInfoObject(field: .vmrss),      as: "pid_vmrss")
         registry.register(PidIOObject(field: .read),         as: "pid_read")
         registry.register(PidIOObject(field: .write),        as: "pid_write")
+        // macOS-native per-process memory (Lahey extensions; NOT Conky pid_vm* names,
+        // whose Linux segment/peak/locked fields have no faithful proc_pidinfo source).
+        registry.register(PidFootprintObject(field: .footprint), as: "pid_footprint")
+        registry.register(PidFootprintObject(field: .peak),      as: "pid_footprint_peak")
+        registry.register(PidFootprintObject(field: .wired),     as: "pid_wired")
         registry.register(PidSavedIDObject(field: .suid),    as: "pid_suid")
         registry.register(PidSavedIDObject(field: .sgid),    as: "pid_sgid")
         registry.register(PidEnvironObject(),     as: "pid_environ")

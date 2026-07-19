@@ -31,8 +31,11 @@ struct CPUBarObject: LaheyObject {
 struct MemoryBarObject: LaheyObject {
     static let name = "membar"
     let source: MemorySource
+    /// Which fraction (0…1) to fill. Defaults to overall used% (`${membar}`); the
+    /// macOS-native `${memusedbar}`/`${memcachedbar}` pass appUsed%/cached% instead.
+    var fraction: (MemorySource) -> Double = { $0.percent / 100 }
     func evaluate(_ context: ObjectContext) -> ObjectValue {
-        .bar(fraction: source.percent / 100)
+        .bar(fraction: fraction(source))
     }
 }
 
@@ -45,12 +48,15 @@ struct CPUGaugeObject: LaheyObject {
     }
 }
 
-/// `${memgauge}` — memory usage as a semicircular dial (0…1).
+/// `${memgauge}` — memory usage as a semicircular dial (0…1). The `fraction`
+/// closure defaults to overall used% (`${memgauge}`); the macOS-native
+/// `${memusedgauge}`/`${memcachedgauge}` pass appUsed%/cached% instead.
 struct MemoryGaugeObject: LaheyObject {
     static let name = "memgauge"
     let source: MemorySource
+    var fraction: (MemorySource) -> Double = { $0.percent / 100 }
     func evaluate(_ context: ObjectContext) -> ObjectValue {
-        .gauge(fraction: source.percent / 100)
+        .gauge(fraction: fraction(source))
     }
 }
 
@@ -81,20 +87,44 @@ final class GraphObject: LaheyObject {
 /// `${mem}` / `${memmax}` / `${memfree}` / `${memperc}` / `${memwired}` /
 /// `${memactive}` / `${meminactive}`. Byte values are human-readable; percent is
 /// an integer. darwin.mm:616 (`update_meminfo`): category counts × pagesize.
+///
+/// macOS-native extensions (NOT Conky names — Conky's darwin.mm leaves these unset,
+/// so the Conky-named `${cached}`/`${memavail}` stay faithful 0B stubs elsewhere):
+/// `${memused}`/`${memusedperc}` (Memory Used = App+Wired+Compressed, excludes cache),
+/// `${memcached}`/`${memcachedperc}` (Cached Files), `${memavailable}`/
+/// `${memavailableperc}` (free + reclaimable), `${memcompressed}` (compressor pool).
+/// Identity: `${memused}` + `${memcached}` == `${memusedcached}` (Activity Monitor's
+/// used incl. cache — differs from Conky's `${mem}`, which counts speculative
+/// read-ahead as free).
 struct MemoryObject: LaheyObject {
-    enum Field { case used, total, free, percent, wired, active, inactive }
+    enum Field {
+        case used, total, free, percent, wired, active, inactive
+        case appUsed, cached, available, compressed, usedCached
+        case appUsedPercent, cachedPercent, availablePercent
+    }
     static let name = "mem"
     let source: MemorySource
     let field: Field
+    /// Insert a space before the byte unit (`66.2 GiB`). Conky-named objects leave
+    /// this `false` (Conky fidelity); the macOS-native ones set it `true`.
+    var spaced: Bool = false
     func evaluate(_ context: ObjectContext) -> ObjectValue {
         switch field {
-        case .used:     return .text(humanBytes(source.usedBytes))
-        case .total:    return .text(humanBytes(source.totalBytes))
-        case .free:     return .text(humanBytes(source.freeBytes))
+        case .used:     return .text(humanBytes(source.usedBytes, spaced: spaced))
+        case .total:    return .text(humanBytes(source.totalBytes, spaced: spaced))
+        case .free:     return .text(humanBytes(source.freeBytes, spaced: spaced))
         case .percent:  return .text(String(Int(source.percent.rounded())))
-        case .wired:    return .text(humanBytes(source.wiredBytes))
-        case .active:   return .text(humanBytes(source.activeBytes))
-        case .inactive: return .text(humanBytes(source.inactiveBytes))
+        case .wired:    return .text(humanBytes(source.wiredBytes, spaced: spaced))
+        case .active:   return .text(humanBytes(source.activeBytes, spaced: spaced))
+        case .inactive: return .text(humanBytes(source.inactiveBytes, spaced: spaced))
+        case .appUsed:    return .text(humanBytes(source.appUsedBytes, spaced: spaced))
+        case .usedCached: return .text(humanBytes(source.usedCachedBytes, spaced: spaced))
+        case .cached:     return .text(humanBytes(source.cachedBytes, spaced: spaced))
+        case .available:  return .text(humanBytes(source.availableBytes, spaced: spaced))
+        case .compressed: return .text(humanBytes(source.compressorBytes, spaced: spaced))
+        case .appUsedPercent:   return .text(String(Int(source.appUsedPercent.rounded())))
+        case .cachedPercent:    return .text(String(Int(source.cachedPercent.rounded())))
+        case .availablePercent: return .text(String(Int(source.availablePercent.rounded())))
         }
     }
 }
@@ -112,6 +142,86 @@ struct MemUnsetObject: LaheyObject {
     func evaluate(_ context: ObjectContext) -> ObjectValue {
         .text(humanBytes(0))
     }
+}
+
+// ── macOS-native system metrics (Lahey extensions; no Conky object names) ──
+
+/// `${mem_pressure}` — macOS memory-pressure level: "normal" / "warn" / "critical"
+/// from `kern.memorystatus_vm_pressure_level`. The honest "is the system short on
+/// memory" signal — unlike `${memperc}`, which reads high merely because cache fills RAM.
+struct MemPressureObject: LaheyObject {
+    static let name = "mem_pressure"
+    let source: MemorySource
+    func evaluate(_ context: ObjectContext) -> ObjectValue {
+        switch source.pressureLevel {
+        case 2:  return .text("warn")
+        case 4:  return .text("critical")
+        default: return .text("normal")   // 1 = normal
+        }
+    }
+}
+
+/// `${thermal_pressure}` — macOS thermal state: "nominal" / "fair" / "serious" /
+/// "critical" from `ProcessInfo.thermalState` (the system throttling signal; no Conky
+/// analog).
+struct ThermalPressureObject: LaheyObject {
+    static let name = "thermal_pressure"
+    func evaluate(_ context: ObjectContext) -> ObjectValue {
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal:    return .text("nominal")
+        case .fair:       return .text("fair")
+        case .serious:    return .text("serious")
+        case .critical:   return .text("critical")
+        @unknown default: return .text("nominal")
+        }
+    }
+}
+
+/// `${cpu_perf_cores}` / `${cpu_efficiency_cores}` — Apple Silicon logical-core counts
+/// per performance level, from `hw.perflevel{0,1}.logicalcpu`. Empty on Intel (no
+/// perflevels). Static — read once.
+struct CoreCountObject: LaheyObject {
+    enum Field { case performance, efficiency }
+    static let name = "cpu_perf_cores"   // placeholder; registered per-field in Engine.swift
+    let field: Field
+    func evaluate(_ context: ObjectContext) -> ObjectValue {
+        let v = field == .performance ? Self.perf : Self.efficiency
+        return .text(v.map(String.init) ?? "")
+    }
+    static let perf: Int? = sysctlIntByName("hw.perflevel0.logicalcpu")
+    static let efficiency: Int? = sysctlIntByName("hw.perflevel1.logicalcpu")
+}
+
+/// `${power_source}` — system power source: "AC" / "Battery" / "UPS".
+struct PowerSourceObject: LaheyObject {
+    static let name = "power_source"
+    let source: BatterySource
+    func evaluate(_ context: ObjectContext) -> ObjectValue { .text(source.providingPower) }
+}
+
+/// `${battery_health}` / `${battery_cycles}` — battery condition from the
+/// AppleSmartBattery IORegistry node. health is "N%" (AppleRawMaxCapacity ÷
+/// DesignCapacity, == Settings' "Maximum Capacity"). Empty when no battery (desktops).
+struct BatteryConditionObject: LaheyObject {
+    enum Field { case health, cycles }
+    static let name = "battery_health"   // placeholder; registered per-field in Engine.swift
+    let source: BatterySource
+    let field: Field
+    func evaluate(_ context: ObjectContext) -> ObjectValue {
+        switch field {
+        case .health: return .text(source.healthPercent.map { "\($0)%" } ?? "")
+        case .cycles: return .text(source.cycleCount.map(String.init) ?? "")
+        }
+    }
+}
+
+/// Read an integer-valued named sysctl (e.g. `hw.perflevel0.logicalcpu`), or nil if the
+/// key is absent (e.g. on Intel, which has no perflevels).
+private func sysctlIntByName(_ name: String) -> Int? {
+    var value: Int32 = 0
+    var size = MemoryLayout<Int32>.size
+    guard sysctlbyname(name, &value, &size, nil, 0) == 0 else { return nil }
+    return Int(value)
 }
 
 /// `${uptime}` / `${uptime_short}` — time since boot (`sysctl kern.boottime`).
@@ -1208,6 +1318,38 @@ struct PidIOObject: LaheyObject {
     }
 }
 
+/// `${pid_footprint pid}` / `${pid_footprint_peak pid}` / `${pid_wired pid}` —
+/// macOS-NATIVE per-process memory accessors (Lahey extensions, **not** Conky names).
+///
+/// Conky's Linux `pid_vm*` family reads `/proc/<pid>/status` segment/peak/locked
+/// fields that macOS `proc_pidinfo` does not expose; `pid_vmdata/vmexe/vmlib/vmstk/
+/// vmpte` and `pid_chroot` have no faithful source without `task_for_pid` privilege,
+/// so those Conky names stay deferred. These instead surface what macOS DOES track,
+/// via `proc_pid_rusage(RUSAGE_INFO_V4)` — the same call (and accessibility) as
+/// `pid_read`/`pid_write`:
+///   - footprint: `ri_phys_footprint` — current phys footprint (the value Activity
+///     Monitor's "Memory" column shows; the canonical macOS per-process memory metric).
+///   - peak:      `ri_lifetime_max_phys_footprint` — lifetime peak footprint (the
+///     honest analog for the SPIRIT of `pid_vmhwm`/`pid_vmpeak`; a phys-footprint
+///     high-water mark, NOT a Linux RSS/VSZ peak).
+///   - wired:     `ri_wired_size` — wired (unpageable) memory (analog for `pid_vmlck`).
+/// Empty for a gone / inaccessible pid, matching the other `pid_*` objects.
+struct PidFootprintObject: LaheyObject {
+    enum Field { case footprint, peak, wired }
+    static let name = "pid_footprint"   // placeholder; registered per-field in Engine.swift
+    let field: Field
+    func evaluate(_ context: ObjectContext) -> ObjectValue {
+        guard let pidStr = context.argument?.trimmingCharacters(in: .whitespaces),
+              let pid = Int32(pidStr), pid > 0,
+              let m = pidMemFootprint(pid) else { return .text("") }
+        switch field {
+        case .footprint: return .text(humanBytes(m.footprint))
+        case .peak:      return .text(humanBytes(m.peak))
+        case .wired:     return .text(humanBytes(m.wired))
+        }
+    }
+}
+
 /// `${pid_suid pid}` / `${pid_sgid pid}` — the saved set-user-id / set-group-id of
 /// the process. conky's Linux path reads the 3rd field of `/proc/<pid>/status`'s
 /// `Uid:` / `Gid:` line (real, effective, **saved**, fs — proc.cc:719-805,
@@ -1427,6 +1569,20 @@ private func pidDiskIO(_ pid: Int32) -> (read: UInt64, write: UInt64)? {
     }
     guard rc == 0 else { return nil }
     return (ri.ri_diskio_bytesread, ri.ri_diskio_byteswritten)
+}
+
+/// macOS-native per-process memory from `proc_pid_rusage(RUSAGE_INFO_V4)`: current
+/// phys footprint, lifetime-peak phys footprint, and wired size — or nil if the
+/// process is gone / inaccessible. Same call and accessibility as `pidDiskIO`.
+private func pidMemFootprint(_ pid: Int32) -> (footprint: UInt64, peak: UInt64, wired: UInt64)? {
+    var ri = rusage_info_v4()
+    let rc = withUnsafeMutablePointer(to: &ri) { p -> Int32 in
+        UnsafeMutableRawPointer(p).withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+            proc_pid_rusage(pid, RUSAGE_INFO_V4, $0)
+        }
+    }
+    guard rc == 0 else { return nil }
+    return (ri.ri_phys_footprint, ri.ri_lifetime_max_phys_footprint, ri.ri_wired_size)
 }
 
 /// Current working directory of `pid` via `proc_pidinfo(PROC_PIDVNODEPATHINFO)` —

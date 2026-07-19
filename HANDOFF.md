@@ -157,5 +157,16 @@ stray `build_loop/state/STOP`, `git rm --cached` it after merge (it's gitignored
   which unit tests can't cover).
 - **Definition of done for ADR-0002**: a corpus of real `.conkyrc` files that must
   render correctly, as a fixture test suite.
+- **Window/Spaces layering of the default widget** (`BACKLOG.md`, B1/B2): the
+  `.fixed`+`.all` widget asserted its back-order only once at launch and never
+  re-asserted it, so it (B1) showed over full-screen apps and (B2) re-layered above
+  other windows after a Space round-trip. **B1 mitigated** (our defaults →
+  `pinned`); **B2 fixed in code** (`activeSpaceChanged` re-sinks `.all`, unit-tested)
+  — pending on-screen verification. B1's real fix (hide on full-screen Spaces for
+  explicit `.all`) is still deferred. **Resume:** verify B2 with
+  `examples/variants/spaces-all.conf` (the new `pinned` default won't reproduce it);
+  `dist/Lahey.app` is **stale** — rebuild via `./packaging/build-app.sh` before
+  testing the `.app`. Also new: **B3** — no global `font` config key (base font is
+  hardcoded; override needs `${font0}` + `font_template0`).
 
 The `ralph/` planning loop is a separate, completed artifact (its plan is in `docs/`).

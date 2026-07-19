@@ -171,6 +171,11 @@ final class LaheyEngineTests: XCTestCase {
         XCTAssertEqual(humanBytes(512), "512B")
         XCTAssertEqual(humanBytes(1536), "1.5KiB")
         XCTAssertEqual(humanBytes(2 * 1024 * 1024 * 1024), "2.0GiB")
+        // spaced variant (macOS-native objects) inserts a space before the unit;
+        // the default (unspaced) must stay byte-identical to Conky's human_readable.
+        XCTAssertEqual(humanBytes(0, spaced: true), "0 B")
+        XCTAssertEqual(humanBytes(1536, spaced: true), "1.5 KiB")
+        XCTAssertEqual(humanBytes(2 * 1024 * 1024 * 1024, spaced: true), "2.0 GiB")
     }
 
     func testMemorySourceRanges() throws {
@@ -194,6 +199,62 @@ final class LaheyEngineTests: XCTestCase {
         XCTAssert(memory.inactiveBytes <= memory.totalBytes)
     }
 
+    func testMacOSNativeMemoryBreakdownIsAdditive() throws {
+        // macOS-native split (Activity Monitor style): Memory Used (${memused},
+        // App+Wired+Compressed) + Cached Files (${memcached}) must reconstruct
+        // ${memusedcached} (used incl. cache). This is the identity the default
+        // config's three memory rows (TOTAL / USED / CACHE) rely on.
+        let memory = MemorySource()
+        memory.refresh()
+        XCTAssertEqual(memory.appUsedBytes + memory.cachedBytes, memory.usedCachedBytes,
+                       "memused + memcached must equal memusedcached (used incl. cache)")
+        XCTAssert(memory.cachedBytes > 0, "a running macOS system always has file cache")
+        // Regression guards for the "USED 0 B / CACHE == TOTAL" bug: on a system with
+        // a large speculative read-ahead cache the old clamp set cached == used and
+        // appUsed == 0. Apps always occupy SOME non-cache memory, and cache is never
+        // the entire used total.
+        XCTAssert(memory.appUsedBytes > 0, "appUsed must not collapse to 0 (speculative-cache bug)")
+        XCTAssert(memory.cachedBytes < memory.usedCachedBytes, "cache must not equal the entire used total")
+        // The macOS-native objects render spaced ("66.2 GiB").
+        let ctx = ObjectContext(argument: nil)
+        guard case let .text(usedStr) = MemoryObject(source: memory, field: .appUsed, spaced: true).evaluate(ctx) else {
+            return XCTFail("expected text for ${memused}")
+        }
+        XCTAssertTrue(usedStr.contains(" "), "native memory value should have a space before the unit, got \(usedStr)")
+        XCTAssert(memory.appUsedBytes <= memory.usedCachedBytes)
+        // available = true free + reclaimable cache; true free == total − usedCached.
+        XCTAssertEqual(memory.availableBytes, (memory.totalBytes - memory.usedCachedBytes) + memory.cachedBytes,
+                       "available == true free + cache")
+        XCTAssert(memory.availableBytes <= memory.totalBytes)
+        XCTAssert((0...100).contains(memory.cachedPercent))
+        XCTAssert((0...100).contains(memory.appUsedPercent))
+        XCTAssert((0...100).contains(memory.availablePercent))
+    }
+
+    func testMemoryBreakdownReconcilesSpeculativeHeavyCache() throws {
+        // Deterministic regression for the "USED 0 B / CACHE == TOTAL" bug. On a system
+        // with a large speculative read-ahead cache, the kernel counts those pages as
+        // BOTH free (free_count) AND file cache (external_page_count). The old formula
+        // decomposed Conky's `used = total − free_count`, but `external + purgeable`
+        // then exceeded it, so the clamp set cached = used and appUsed = 0.
+        let GiB: UInt64 = 1024 * 1024 * 1024
+        let b = MemoryBreakdown(
+            total: 16 * GiB,
+            freeRaw: 8 * GiB,      // incl. 6 GiB speculative
+            speculative: 6 * GiB,
+            external: 9 * GiB,     // file cache incl. the 6 GiB speculative
+            purgeable: GiB / 2)    // 0.5 GiB
+        // Old (buggy) figures, for the record: usedRaw = 16 − 8 = 8 GiB;
+        // external + purgeable = 9.5 GiB > 8 → cached clamped to 8, appUsed = 0.
+        XCTAssertEqual(b.freeTrue, 2 * GiB)                 // 8 − 6 speculative
+        XCTAssertEqual(b.usedCached, 14 * GiB)              // 16 − 2 true free
+        XCTAssertEqual(b.cached, 9 * GiB + GiB / 2)         // 9.5 GiB, no clamp
+        XCTAssertEqual(b.appUsed, 4 * GiB + GiB / 2)        // 4.5 GiB — NOT zero
+        XCTAssertEqual(b.appUsed + b.cached, b.usedCached)  // additive identity
+        XCTAssertEqual(b.available, 11 * GiB + GiB / 2)     // true free + cache
+        XCTAssertGreaterThan(b.appUsed, 0, "appUsed must not collapse to 0")
+    }
+
     func testMemoryCategoryObjectsProduceHumanBytes() throws {
         let memory = MemorySource()
         memory.refresh()
@@ -207,6 +268,65 @@ final class LaheyEngineTests: XCTestCase {
         for s in [wired, active, inactive] {
             XCTAssert(!s.isEmpty)
             XCTAssert(s.hasSuffix("B"), "expected human-bytes suffix, got \(s)")
+        }
+    }
+
+    func testPidFootprintNativeObjects() throws {
+        // macOS-native per-process memory via proc_pid_rusage, for our own pid
+        // (always accessible). These are Lahey extensions, NOT the deferred Conky
+        // pid_vm* names.
+        let ownPid = ObjectContext(argument: String(getpid()))
+        guard case let .text(fp)    = PidFootprintObject(field: .footprint).evaluate(ownPid),
+              case let .text(peak)  = PidFootprintObject(field: .peak).evaluate(ownPid),
+              case let .text(wired) = PidFootprintObject(field: .wired).evaluate(ownPid) else {
+            return XCTFail("expected text for the pid_footprint family")
+        }
+        for s in [fp, peak, wired] {
+            XCTAssertFalse(s.isEmpty, "own process should resolve")
+            XCTAssert(s.hasSuffix("B"), "expected human-bytes suffix, got \(s)")
+        }
+        // pid <= 0 is guarded → empty (matches the other pid_* objects).
+        guard case let .text(empty) = PidFootprintObject(field: .footprint).evaluate(ObjectContext(argument: "0")) else {
+            return XCTFail("expected text")
+        }
+        XCTAssertEqual(empty, "")
+    }
+
+    func testMacOSNativeSystemMetrics() throws {
+        let ctx = ObjectContext(argument: nil)
+        let memory = MemorySource(); memory.refresh()
+        let battery = BatterySource()
+
+        guard case let .text(memP) = MemPressureObject(source: memory).evaluate(ctx) else {
+            return XCTFail("mem_pressure")
+        }
+        XCTAssertTrue(["normal", "warn", "critical"].contains(memP), "mem_pressure=\(memP)")
+
+        guard case let .text(therm) = ThermalPressureObject().evaluate(ctx) else {
+            return XCTFail("thermal_pressure")
+        }
+        XCTAssertTrue(["nominal", "fair", "serious", "critical"].contains(therm), "thermal=\(therm)")
+
+        // power_source is always defined (AC on desktops); battery health/cycles are
+        // empty when no battery is present, else a valid value.
+        guard case let .text(ps) = PowerSourceObject(source: battery).evaluate(ctx) else {
+            return XCTFail("power_source")
+        }
+        XCTAssertFalse(ps.isEmpty, "power_source should be non-empty")
+        guard case let .text(health) = BatteryConditionObject(source: battery, field: .health).evaluate(ctx),
+              case let .text(cycles) = BatteryConditionObject(source: battery, field: .cycles).evaluate(ctx) else {
+            return XCTFail("battery condition")
+        }
+        if !health.isEmpty { XCTAssertTrue(health.hasSuffix("%"), "battery_health=\(health)") }
+        if !cycles.isEmpty { XCTAssertTrue(cycles.allSatisfy(\.isNumber), "battery_cycles=\(cycles)") }
+
+        // P/E core counts: empty on Intel, numeric on Apple Silicon.
+        guard case let .text(pc) = CoreCountObject(field: .performance).evaluate(ctx),
+              case let .text(ec) = CoreCountObject(field: .efficiency).evaluate(ctx) else {
+            return XCTFail("core counts")
+        }
+        for s in [pc, ec] where !s.isEmpty {
+            XCTAssertTrue(s.allSatisfy(\.isNumber), "core count=\(s)")
         }
     }
 
@@ -517,10 +637,14 @@ final class LaheyEngineTests: XCTestCase {
     func testDemoConfigRendersAllLines() throws {
         let text = renderPlainText(Engine(config: .demo).tick())
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-        XCTAssertEqual(lines.count, 6)            // Lahey + CPU + MEM + mem/max + up/load + time
+        // Lahey + CPU + MEM + TOTAL + USED + CACHE + up/load + time
+        XCTAssertEqual(lines.count, 8)
         XCTAssertTrue(text.contains("Lahey"))
-        XCTAssertTrue(text.contains("/"))         // ${mem} / ${memmax}
+        XCTAssertTrue(text.contains("/"))         // TOTAL ${memusedcached} / ${memtotal}
         XCTAssertTrue(text.contains("["))         // ${cpubar} ASCII placeholder in console mode
+        XCTAssertTrue(text.contains("TOTAL"))     // labelled totals row
+        XCTAssertTrue(text.contains("USED"))      // macOS-native Memory Used row
+        XCTAssertTrue(text.contains("CACHE"))     // macOS-native Cached Files row
     }
 
     // MARK: bars

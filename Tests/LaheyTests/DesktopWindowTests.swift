@@ -14,6 +14,10 @@ final class DesktopWindowTests: XCTestCase {
                       spaces: spaces)
     }
 
+    private func draggableWindow(_ spaces: DesktopWindow.Spaces) -> DesktopWindow {
+        DesktopWindow(placement: .draggable(gap: .init(x: 10, y: 10)), spaces: spaces)
+    }
+
     func testAllJoinsEverySpace() {
         let w = fixedWindow(.all)
         XCTAssertTrue(w.collectionBehavior.contains(.canJoinAllSpaces))
@@ -40,5 +44,18 @@ final class DesktopWindowTests: XCTestCase {
         XCTAssertEqual(fixedWindow(.all).level, .normal)
         XCTAssertEqual(fixedWindow(.followActive).level, .normal)
         XCTAssertEqual(fixedWindow(.pinned).level, .normal)
+    }
+
+    /// A fixed `.all` widget must re-assert its back-order on Space changes — else a
+    /// canJoinAllSpaces window creeps above other windows after a Space round-trip.
+    /// `.followActive` re-asserts in any placement; `.pinned` never does; a draggable
+    /// window is user-facing and is never sunk (even with `.all`).
+    func testObservesActiveSpaceChanges() {
+        XCTAssertTrue(fixedWindow(.all).observesActiveSpaceChanges)            // the fix
+        XCTAssertTrue(fixedWindow(.followActive).observesActiveSpaceChanges)
+        XCTAssertFalse(fixedWindow(.pinned).observesActiveSpaceChanges)
+        XCTAssertTrue(draggableWindow(.followActive).observesActiveSpaceChanges)
+        XCTAssertFalse(draggableWindow(.all).observesActiveSpaceChanges)
+        XCTAssertFalse(draggableWindow(.pinned).observesActiveSpaceChanges)
     }
 }

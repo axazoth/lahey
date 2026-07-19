@@ -57,11 +57,21 @@ compatibility layers.
 natively renders real configs (including the upstream `conky.conf`). **231 objects**
 are ported across **25 native data sources** (sysctl / Mach / `host_statistics` /
 IOKit / CoreAudio / getifaddrs / statfs / utmpx / SCDynamicStore / private CGS /
-**CoreWLAN** / **now-playing** / **embedded Lua**), with **400 tests** green. Beyond
+**CoreWLAN** / **now-playing** / **embedded Lua**), with **403 tests** green. Beyond
 the Conky-portable core, Lahey adds macOS-native **Wi-Fi** (`wireless_*` via
-CoreWLAN), **now-playing** (`mpd_*` mapped to Music / Spotify / VLC), and **Lua
-scripting** (`${lua}` / `lua_load`). The 15 remaining Conky objects are Linux-only
-`/proc` fields or features with no faithful native analog (tracked in `PROGRESS.md`).
+CoreWLAN), **now-playing** (`mpd_*` mapped to Music / Spotify / VLC), **Lua
+scripting** (`${lua}` / `lua_load`), native **per-process memory**
+(`${pid_footprint}` / `${pid_footprint_peak}` / `${pid_wired}`), and macOS **system
+signals** (`${thermal_pressure}`, `${mem_pressure}`, `${power_source}`,
+`${battery_health}`/`${battery_cycles}`, `${cpu_perf_cores}`/`${cpu_efficiency_cores}`).
+The 15 remaining
+Conky objects are Linux-only `/proc` fields or features with no faithful native
+analog (tracked in `PROGRESS.md`). Where a Conky stub *does* have a real macOS value,
+Lahey keeps the Conky name faithful for drop-in use **and** adds a native object that
+reports the truth — system memory (`${cached}`→`${memcached}`,
+`${memavail}`→`${memavailable}`, plus `${memused}`; see *macOS memory* under
+[Configuration](#configuration)) and per-process peak/locked memory
+(`pid_vmhwm`/`pid_vmpeak`→`${pid_footprint_peak}`, `pid_vmlck`→`${pid_wired}`).
 No XQuartz, X11, or Rosetta — anywhere. See `HANDOFF.md` for the live state.
 
 ![Lahey running the default config — CPU/MEM bars, graphs and gauges, memory totals, uptime, load average, and a clock](examples/screenshots/lahey.png)
@@ -124,6 +134,47 @@ See the [`examples/` gallery](examples/README.md) for every sample config with
 screenshots — `examples/lahey.conf` (pinned desktop widget),
 `examples/lahey-draggable.conf` (draggable titled window), and the decoration /
 Spaces / multi-display variants in `examples/variants/`.
+
+### macOS memory: Conky compatibility stubs vs. native values
+
+Conky's *own* macOS port (`darwin.mm`) only populates a handful of memory fields;
+the rest of the Conky memory vocabulary is left unset, so on macOS it renders `0B`.
+Lahey **keeps those Conky-named objects faithful to Conky** — a drop-in `.conkyrc`
+behaves identically — **and adds macOS-native objects** that report the real numbers
+`host_statistics64` provides. The built-in default config uses the native ones.
+
+The key thing to understand: Conky's `${mem}` / `${memperc}` on macOS is `total −
+free`, which **includes reclaimable file cache** — that's why a perfectly healthy Mac
+shows ~80% "MEM". macOS Activity Monitor splits that same total into **Memory Used**
+(App + Wired + Compressed) and **Cached Files** (reclaimable). Lahey exposes both. The
+built-in default config shows a `MEM` headline (percent + bar + graph + gauge) over a
+labelled byte summary — `TOTAL <used incl. cache> / <physical RAM>`, then `USED` and
+`CACHE` rows — which satisfy `memused + memcached == memusedcached`:
+
+| Concept | Conky object (kept for compat) | macOS-native object (real value) |
+|---|---|---|
+| Used **incl.** cache ("Memory + Cached") | `${mem}` / `${memperc}` / `${membar}` / `${memgraph}` / `${memgauge}` | `${memusedcached}` (spaced bytes) |
+| Physical RAM (total) | `${memmax}` | `${memtotal}` (spaced bytes) |
+| **Memory Used** (App + Wired + Compressed) | — | `${memused}` / `${memusedperc}` / `${memusedbar}` / `${memusedgraph}` / `${memusedgauge}` |
+| **Cached Files** (reclaimable file cache) | `${cached}` → `0B` | `${memcached}` / `${memcachedperc}` / `${memcachedbar}` / `${memcachedgraph}` / `${memcachedgauge}` |
+| **Available** (free + reclaimable) | `${memavail}` → `0B` | `${memavailable}` / `${memavailableperc}` |
+| **Compressed** (compressor pool) | — | `${memcompressed}` |
+
+Every native object has the full `…perc` / `…bar` / `…graph` / `…gauge` family where
+it makes sense, so they drop into a config exactly like `${mem*}`. **All macOS-native
+memory byte values render spaced** (`66.2 GiB`) for readability; the Conky-named
+`${mem}` / `${memmax}` keep Conky's unspaced `human_readable` (`66.2GiB`) for drop-in
+fidelity (`humanBytes(spaced:)`).
+
+Some Conky memory fields stay `0B` on purpose, because macOS has **no separate
+equivalent** (not a gap — a genuine platform difference): `${buffers}` (macOS uses a
+*unified* buffer cache), `${memdirty}`, `${memlaundry}`, `${legacymem}`,
+`${free_bufcache}`, `${free_cached}`.
+
+For the full catalog of macOS-native objects — including the per-process memory family
+(`${pid_footprint}`/`…_peak`/`${pid_wired}`) and their accessibility/semantic caveats
+(same-user-only, phys-footprint ≠ Linux RSS peak) — see
+[`docs/macos-native-objects.md`](docs/macos-native-objects.md).
 
 ## Source material (read-only references, not vendored)
 

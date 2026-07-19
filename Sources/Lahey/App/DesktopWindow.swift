@@ -188,9 +188,12 @@ final class DesktopWindow: NSWindow {
                 name: NSWindow.didMoveNotification, object: self)
         }
 
-        // Follow-active needs a nudge: .moveToActiveSpace only takes effect when
-        // the window is (re-)ordered, so hop on every desktop switch.
-        if spaces == .followActive {
+        // Re-assert placement when the active Space changes. `.followActive` needs
+        // a nudge (.moveToActiveSpace only takes effect on (re-)order, so hop on
+        // every switch); a fixed `.all` widget needs re-sinking, because returning
+        // to a Space re-raises a canJoinAllSpaces window above the windows that
+        // were above it. See `observesActiveSpaceChanges` / `activeSpaceChanged`.
+        if observesActiveSpaceChanges {
             NSWorkspace.shared.notificationCenter.addObserver(
                 self, selector: #selector(activeSpaceChanged(_:)),
                 name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
@@ -220,15 +223,36 @@ final class DesktopWindow: NSWindow {
         FileHandle.standardError.write(Data(msg.utf8))
     }
 
-    /// Pull a follow-active window onto the now-active Space. `orderFrontRegardless`
-    /// relocates a managed window to the active Space without activating the app;
-    /// a fixed widget is then sent back so it doesn't sit over the user's windows.
+    /// Re-assert placement on a Space change. `.followActive`: pull the managed
+    /// window onto the now-active Space (`orderFrontRegardless` relocates it without
+    /// activating the app), then sink a fixed widget back behind the user's windows.
+    /// `.all`: the window is already on every Space, so just re-sink a fixed widget —
+    /// returning to a Space otherwise re-raises a canJoinAllSpaces window above what
+    /// was above it. No `orderFrontRegardless` for `.all`: it would needlessly raise
+    /// (then lower) the widget, a visible flicker.
     @objc private func activeSpaceChanged(_ note: Notification) {
-        orderFrontRegardless()
-        if case .fixed = placement { orderBack(nil) }
+        switch spaces {
+        case .followActive:
+            orderFrontRegardless()
+            if isFixed { orderBack(nil) }
+        case .all:
+            if isFixed { orderBack(nil) }
+        case .pinned:
+            break
+        }
     }
 
     private var isFixed: Bool { if case .fixed = placement { return true }; return false }
+
+    /// Whether the window must re-assert its placement when the active Space
+    /// changes. `.followActive` (any placement) relocates onto the new Space; a
+    /// fixed `.all` widget re-sinks to the back — without this, a canJoinAllSpaces
+    /// widget creeps above other windows after a Space round-trip. A draggable
+    /// window is user-facing and is never sunk. Driven by `configureForDesktop`;
+    /// asserted in `DesktopWindowTests`.
+    var observesActiveSpaceChanges: Bool {
+        spaces == .followActive || (isFixed && spaces == .all)
+    }
 
     /// Place per the configured mode and show without stealing focus. A fixed
     /// widget is ordered behind everything (Conky-native); a draggable one is

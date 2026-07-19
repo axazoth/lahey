@@ -72,17 +72,35 @@ final class BatterySource: DataSource {
     private(set) var times: [Int] = []
     // Unsigned instantaneous power draw in watts, one per IOPMPowerSource service.
     private(set) var watts: [Double] = []
+    /// System-wide power source via `IOPSGetProvidingPowerSourceType`: "AC" / "Battery"
+    /// / "UPS". Works on desktops (always "AC") as well as laptops.
+    private(set) var providingPower: String = "AC"
+    /// Battery condition from the `AppleSmartBattery` IORegistry node; both nil when no
+    /// battery is present (desktops). `healthPercent` = AppleRawMaxCapacity ÷ DesignCapacity.
+    private(set) var cycleCount: Int? = nil
+    private(set) var healthPercent: Int? = nil
 
     init() { refresh() }
 
     func refresh() {
         refreshStatus()
         refreshPowerDraw()
+        refreshHealth()
     }
 
     private func refreshStatus() {
         guard let rawInfo = IOPSCopyPowerSourcesInfo() else { statuses = []; times = []; return }
         let snapshot = rawInfo.takeRetainedValue()
+        // IOPSGetProvidingPowerSourceType returns one of the stable kIOPS*PowerValue
+        // strings ("AC Power" / "Battery Power" / "UPS Power"); map to a short word.
+        if let typeRef = IOPSGetProvidingPowerSourceType(snapshot) {
+            switch typeRef.takeUnretainedValue() as String {
+            case "AC Power":      providingPower = "AC"
+            case "Battery Power": providingPower = "Battery"
+            case "UPS Power":     providingPower = "UPS"
+            case let other:       providingPower = other
+            }
+        }
 
         guard let rawList = IOPSCopyPowerSourcesList(snapshot) else { statuses = []; times = []; return }
         let list = rawList.takeRetainedValue() as NSArray
@@ -138,6 +156,28 @@ final class BatterySource: DataSource {
             }
             service = IOIteratorNext(iter)
         }
+    }
+
+    // Battery health + cycle count from the AppleSmartBattery IORegistry node (the
+    // public IOPS API omits them). healthPercent = AppleRawMaxCapacity / DesignCapacity
+    // × 100 — matches Settings ▸ Battery ▸ "Maximum Capacity". Both stay nil when no
+    // battery is present (desktops), so the objects render empty there.
+    private func refreshHealth() {
+        cycleCount = nil; healthPercent = nil
+        guard let matching = IOServiceMatching("AppleSmartBattery") else { return }
+        var iter: io_iterator_t = IO_OBJECT_NULL
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iter) == KERN_SUCCESS else { return }
+        defer { IOObjectRelease(iter) }
+        let service = IOIteratorNext(iter)
+        guard service != IO_OBJECT_NULL else { return }
+        defer { IOObjectRelease(service) }
+        var cfProps: Unmanaged<CFMutableDictionary>? = nil
+        guard IORegistryEntryCreateCFProperties(service, &cfProps, kCFAllocatorDefault, 0) == KERN_SUCCESS,
+              let props = cfProps?.takeRetainedValue() as? [String: Any] else { return }
+        if let cc = (props["CycleCount"] as? NSNumber)?.intValue, cc >= 0 { cycleCount = cc }
+        let design = (props["DesignCapacity"] as? NSNumber)?.doubleValue ?? 0
+        let rawMax = (props["AppleRawMaxCapacity"] as? NSNumber)?.doubleValue ?? 0
+        if design > 0, rawMax > 0 { healthPercent = Int((rawMax / design * 100).rounded()) }
     }
 
     /// Unsigned instantaneous power draw in watts for the named battery; 0 if no battery
